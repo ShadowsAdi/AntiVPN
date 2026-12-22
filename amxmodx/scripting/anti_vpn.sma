@@ -8,7 +8,7 @@
 #include <reapi>
 
 #define PLUGIN 	"[Anti-VPN]"
-#define VERSION	"3.3-Reapi"
+#define VERSION	"3.4-Reapi"
 #define AUTHOR	"Shadows Adi"
 
 #if !defined MAX_PLAYERS
@@ -24,7 +24,9 @@ enum _:Pdata
 	iIP[MAX_IP_LENGTH],
 	szNAME[MAX_NAME_LENGTH],
 	szCountry[5],
-	szCity[32]
+	szCity[32],
+	szASN[14],
+	szTypes[20]
 }
 
 enum
@@ -32,7 +34,9 @@ enum
 	iCountries = 1,
 	iWhiteList,
 	iBlackList,
-	iWhiteListIPs
+	iWhiteListIPs,
+	iBlackListASN,
+	iTypesBlocked
 }
 
 enum
@@ -63,6 +67,8 @@ new Array:g_aCountryBlock
 new Array:g_aIPBlacked
 new Array:g_aDetectedIPs
 new Array:g_aIPDetected
+new Array:g_aASNBlacked
+new Array:g_aTypesBlocked
 
 new EzHttpRequest:g_httpRequestID = EzHttpRequest:-1;
 
@@ -77,6 +83,10 @@ public plugin_precache()
 	g_aDetectedIPs = ArrayCreate(Data)
 
 	g_aIPDetected = ArrayCreate(30)
+
+	g_aASNBlacked = ArrayCreate(14)
+
+	g_aTypesBlocked = ArrayCreate(20)
 }
 
 public plugin_init()
@@ -93,9 +103,9 @@ public plugin_init()
 	get_pcvar_string(register_cvar("vpn_apikey_cvar", ""), g_szAPIKey, charsmax(g_szAPIKey))
  
  	/* Caching API response in order to avoid API's rate limits */
-	new szVault[20], iDate[8];
+	new szVault[25], iDate[8];
 	get_time("%W_%Y", iDate, charsmax(iDate))
-	formatex(szVault, charsmax(szVault), "VPN_Check_%s", iDate);
+	formatex(szVault, charsmax(szVault), "VPN_Check_New_%s", iDate);
  
 	if( ( iVault = nvault_open(szVault) ) == INVALID_HANDLE )
 	{
@@ -107,7 +117,7 @@ public plugin_init()
 	RegisterHookChain(RH_SV_ConnectClient, "Hook_SV_ConnectClient_pre");
 	register_clcmd("say", "check_say");
 	register_clcmd("say_team", "check_say");
- 
+
 	set_task(5.0, "task_check_players", .flags = "b")
 }
  
@@ -163,6 +173,8 @@ public plugin_end()
 	ArrayDestroy(g_aCountryBlock);
 	ArrayDestroy(g_aDetectedIPs);
 	ArrayDestroy(g_aIPDetected);
+	ArrayDestroy(g_aASNBlacked);
+	ArrayDestroy(g_aTypesBlocked);
 }
  
 public task_check_players()
@@ -252,6 +264,8 @@ ReadFile()
 	ArrayClear(g_aSkipCheck)
 	ArrayClear(g_aCountryBlock)
 	ArrayClear(g_aIPBlacked)
+	ArrayClear(g_aASNBlacked)
+	ArrayClear(g_aTypesBlocked)
  
 	new szData[40], szTemp[38], iSection
  
@@ -288,6 +302,18 @@ ReadFile()
  
 				ArrayPushString(g_aIPBlacked, szTemp)
 			}
+			case iBlackListASN:
+			{
+				parse(szData, szTemp, charsmax(szTemp))
+ 
+				ArrayPushString(g_aASNBlacked, szTemp)
+			}
+			case iTypesBlocked:
+			{
+				parse(szData, szTemp, charsmax(szTemp))
+ 
+				ArrayPushString(g_aTypesBlocked, szTemp)
+			}
 		}
 	}
 	fclose(iFile)
@@ -322,11 +348,16 @@ public Hook_SV_ConnectClient_pre()
 	{
 		g_szIP[g_iCurrentIP][iIP][iPos] = EOS;
 	}
- 
+ 	
+	new iValue = LoadData(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP])
+
 	if(CheckAdditional(g_iCurrentIP))
 		return;
+
+	if(iValue == None && CheckNetwork(g_iCurrentIP))
+		return;
  
-	SendRequest(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP], g_szIP[g_iCurrentIP][szNAME]);
+	SendRequest(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP], g_szIP[g_iCurrentIP][szNAME], iValue);
 }
 
 public check_say(id)
@@ -348,10 +379,15 @@ public check_say(id)
 		g_szIP[g_iCurrentIP][iIP][iPos] = EOS;
 	}
  
+	new iValue = LoadData(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP])
+
 	if(CheckAdditional(g_iCurrentIP))
 		return;
+
+	if(iValue == None && CheckNetwork(g_iCurrentIP))
+		return;
  
-	SendRequest(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP], g_szIP[g_iCurrentIP][szNAME]);
+	SendRequest(g_iCurrentIP, g_szIP[g_iCurrentIP][iIP], g_szIP[g_iCurrentIP][szNAME], iValue);
 }
  
 CheckAdditional(id)
@@ -373,7 +409,6 @@ CheckAdditional(id)
 			return PLUGIN_HANDLED;
 		}
 	}
- 
 	new szFormat[128]
  
 	for(new i; i < ArraySize(g_aIPBlacked); i++)
@@ -384,6 +419,39 @@ CheckAdditional(id)
 		{
 			formatex(szFormat, charsmax(szFormat), "Your IP is blacklisted! Visit ^"%s^" and leave your name to join!", g_szContact)
 			log_to_file("anti_vpn.log", "Blacklisted Player ^"%s^" with IP ^"%s^" tried to join the server!", g_szIP[id][szNAME], g_szIP[id][iIP]);
+			punish_by_type(g_szIP[id][iIP], g_szIP[id][szNAME], szFormat);
+			return PLUGIN_HANDLED;
+		}
+	}
+
+	return PLUGIN_CONTINUE;
+}
+
+CheckNetwork(id)
+{
+	new szTemp[48], szFormat[128]
+
+	for(new i; i < ArraySize(g_aASNBlacked); i++)
+	{
+		ArrayGetString(g_aASNBlacked, i, szTemp, charsmax(szTemp));
+ 
+		if(equali(szTemp, g_szIP[id][szASN]))
+		{
+			formatex(szFormat, charsmax(szFormat), "Your IP is blacklisted! Visit ^"%s^" and leave your name to join!", g_szContact)
+			log_to_file("anti_vpn.log", "Blacklisted Player ^"%s^" with IP ^"%s^" and ASN ^"%s^" tried to join the server!", g_szIP[id][szNAME], g_szIP[id][iIP], g_szIP[id][szASN]);
+			punish_by_type(g_szIP[id][iIP], g_szIP[id][szNAME], szFormat);
+			return PLUGIN_HANDLED;
+		}
+	}
+
+	for(new i; i < ArraySize(g_aTypesBlocked); i++)
+	{
+		ArrayGetString(g_aTypesBlocked, i, szTemp, charsmax(szTemp));
+ 
+		if(equali(szTemp, g_szIP[id][szTypes]))
+		{
+			formatex(szFormat, charsmax(szFormat), "Your IP is blacklisted! Visit ^"%s^" and leave your name to join!", g_szContact)
+			log_to_file("anti_vpn.log", "Blacklisted Player ^"%s^" with IP ^"%s^" and Type ^"%s^" tried to join the server!", g_szIP[id][szNAME], g_szIP[id][iIP], g_szIP[id][szTypes]);
 			punish_by_type(g_szIP[id][iIP], g_szIP[id][szNAME], szFormat);
 			return PLUGIN_HANDLED;
 		}
@@ -399,23 +467,29 @@ stock LoadData(id ,const szIP[] = "")
 		return 0
 	}
  
-	new szData[8], iTimestamp;
+	g_szIP[id][szCountry][0] = EOS
+	g_szIP[id][szASN][0] = EOS
+	g_szIP[id][szTypes][0] = EOS
+
+	new szData[48], iTimestamp, iValue;
 	if(nvault_lookup(iVault, szIP, szData, charsmax(szData), iTimestamp))
 	{
-		if(szData[0] == '1')
-			return VPN;
- 
-		else if(szData[2] == '1')
-		{
-			formatex(g_szIP[id][szCountry], charsmax(g_szIP[][szCountry]), "%s", szData[4])
-			return Country;
-		}
-		else 
-		{
-			return None
-		}
+		new szVpn[2], szBlocked[2]
+		strtok2(szData, szVpn, charsmax(szVpn), szData, charsmax(szData), ';', 1)
+		strtok2(szData, szBlocked, charsmax(szBlocked), szData, charsmax(szData), ';', 1)
+		strtok2(szData, g_szIP[id][szCountry], charsmax(g_szIP[][szCountry]), szData, charsmax(szData), ';', 1)
+		strtok2(szData, g_szIP[id][szASN], charsmax(g_szIP[][szASN]), szData, charsmax(szData), ';', 1)
+		copy(g_szIP[id][szTypes], charsmax(g_szIP[][szTypes]), szData)
+
+		if(szVpn[0] == '1')
+			iValue = VPN
+		else if(szBlocked[0] == '1')
+			iValue = Country
+		else
+			iValue = None
 	}
-	return 0;
+
+	return iValue
 }
  
 stock SaveData(szIP[] = "", szValue[])
@@ -426,7 +500,7 @@ stock SaveData(szIP[] = "", szValue[])
 	}
 }
 
-SendRequest(id = 0, szIP[] = "", szName[] = "")
+SendRequest(id = 0, szIP[] = "", szName[] = "", iValue = 0)
 {
 	if(is_bot(szIP))
 	{
@@ -435,7 +509,6 @@ SendRequest(id = 0, szIP[] = "", szName[] = "")
 	}
 
 	#if !defined DEBUG
-	new iValue = LoadData(id, szIP)
 	if(iValue)
 	{
 		if(iValue > None)
@@ -495,7 +568,7 @@ public CallbackFunc(EzHttpRequest:httpReqID)
 		return
 	}
 
-	new szBuffer[1024]
+	new szBuffer[1580]
 	ezhttp_get_data(httpReqID, szBuffer, charsmax(szBuffer))
 
 	new szIP[MAX_IP_LENGTH + 3]
@@ -512,7 +585,7 @@ public CallbackFunc(EzHttpRequest:httpReqID)
 	if((eJsonObject = ezjson_parse(szBuffer)) == EzInvalid_JSON)
 		return
 
-	new szTemp[MAX_IP_LENGTH]
+	new szTemp[32]
 
 	ezjson_object_get_string(eJsonObject, "status", szTemp, charsmax(szTemp))
 
@@ -535,28 +608,39 @@ public CallbackFunc(EzHttpRequest:httpReqID)
 
 	new bool:bHasVPN = (szTemp[0] == 'y') ? true : false
 
+	ezjson_object_get_string(eJsonObject, "asn", szTemp, charsmax(szTemp))
+
+	copy(g_szIP[iPlayer][szASN], charsmax(g_szIP[][szASN]), szTemp)
+
+	ezjson_object_get_string(eJsonObject, "type", szTemp, charsmax(szTemp))
+
+	copy(g_szIP[iPlayer][szTypes], charsmax(g_szIP[][szTypes]), szTemp)
+
 	ezjson_free(eJsonObject)
 
-	task_check_vpn(iPlayer, g_szIP[iPlayer][iIP], g_szIP[iPlayer][szNAME], g_szIP[iPlayer][szCountry], g_szIP[iPlayer][szCity], bHasVPN);
+	task_check_vpn(iPlayer, g_szIP[iPlayer][iIP], g_szIP[iPlayer][szNAME], g_szIP[iPlayer][szCountry], g_szIP[iPlayer][szCity], bHasVPN, g_szIP[iPlayer][szASN], g_szIP[iPlayer][szTypes]);
 }
 
-task_check_vpn(id, sIp[], sName[], sCountry[], sCity[], bool:bVPN = false)
+task_check_vpn(id, sIp[], sName[], sCountry[], sCity[], bool:bVPN = false, sASN[], sType[])
 {
 	new iValue = CheckCountry(id, sIp)
 	#if !defined DEBUG
+	new szTemp[48]
 	if(iValue)
 	{
-		new szTemp[8]
-		formatex(szTemp, charsmax(szTemp), "0;1;%s", sCountry)
+		formatex(szTemp, charsmax(szTemp), "0;1;%s;%s;%s", sCountry, sASN, sType)
 		SaveData(sIp, szTemp)
 	}
+
 	else if(bVPN)
 	{
-		SaveData(sIp, "1;0")
+		formatex(szTemp, charsmax(szTemp), "1;0;%s;%s;%s", sCountry, sASN, sType)
+		SaveData(sIp, szTemp)
 	}
 	else
 	{
-		SaveData(sIp, "0;0")
+		formatex(szTemp, charsmax(szTemp), "0;0;%s;%s;%s", sCountry, sASN, sType)
+		SaveData(sIp, szTemp)
 	}
 	#endif
  
@@ -568,7 +652,10 @@ task_check_vpn(id, sIp[], sName[], sCountry[], sCity[], bool:bVPN = false)
 	if(bVPN)
 	{
 		punish_player(sIp, sName, sCountry, sCity);
+		return
 	}
+
+	CheckNetwork(id)
 }
  
 public CheckCountry(id, sIp[])
