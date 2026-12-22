@@ -4,6 +4,22 @@ An **Anti-VPN / Anti-Proxy plugin** for GoldSrc servers running **AMX Mod X**, f
 
 ---
 
+## ✨ Features
+
+- **VPN / proxy detection** — checks connecting players through the [ProxyCheck.io](https://proxycheck.io/) API.
+- **Country blacklist** — block players by country code (e.g. `"RO"`).
+- **IP blacklist** — block single IPs or ranges by prefix (e.g. `"89."`).
+- **ASN blacklist** — block whole networks by ASN (e.g. `"AS8708"`).
+- **Connection type blacklist** — block IP types such as `"Hosting"` ([full list](https://proxycheck.io/api/#type_responses)).
+- **Whitelist** — skip all checks for specific player names or IPs.
+- **Configurable punishment** — log only, kick, or temporarily ban.
+- **Response caching** — stores API results locally and starts a new cache every week, to save API queries.
+- **Logging** — writes detections and whitelisted joins to `anti_vpn.log`.
+
+> 📝 Blacklists and whitelists are set in `amxmodx/configs/VPNConfiguration.ini`. Keep its sections in their original order, because the plugin identifies them by position.
+
+---
+
 ## ⚙️ Requirements
 
 Make sure your server meets the following minimum versions:
